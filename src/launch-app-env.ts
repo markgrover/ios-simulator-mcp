@@ -2,6 +2,7 @@ type LaunchArgsInput = {
   udid: string;
   bundleId: string;
   terminateRunning?: boolean;
+  console?: boolean;
   env?: Record<string, string>;
 };
 
@@ -14,12 +15,17 @@ export function buildLaunchArgs({
   udid,
   bundleId,
   terminateRunning,
+  console,
   env,
 }: LaunchArgsInput): LaunchArgsOutput {
   const args: string[] = ["launch"];
 
   if (terminateRunning) {
     args.push("--terminate-running-process");
+  }
+
+  if (console) {
+    args.push("--console");
   }
 
   const simctlEnv: Record<string, string> = {};

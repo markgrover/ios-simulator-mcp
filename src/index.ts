@@ -976,13 +976,31 @@ if (!isToolFiltered("launch_app")) {
         .describe(
           "Terminate the app if it is already running before launching"
         ),
+      console: z
+        .boolean()
+        .optional()
+        .describe("Stream app console output using simctl launch --console"),
+      console_output_path: z
+        .string()
+        .max(1024)
+        .optional()
+        .describe(
+          "Optional output path for console logs. Defaults to the directory specified by `IOS_SIMULATOR_MCP_DEFAULT_OUTPUT_DIR` or `~/Downloads` if not set."
+        ),
       env: z
         .record(z.string())
         .optional()
         .describe("Environment variables to pass to simctl launch"),
     },
     { title: "Launch App", readOnlyHint: false, openWorldHint: true },
-    async ({ udid, bundle_id, terminate_running, env }) => {
+    async ({
+      udid,
+      bundle_id,
+      terminate_running,
+      console,
+      console_output_path,
+      env,
+    }) => {
       try {
         const actualUdid = await getBootedDeviceId(udid);
 
@@ -990,8 +1008,75 @@ if (!isToolFiltered("launch_app")) {
           udid: actualUdid,
           bundleId: bundle_id,
           terminateRunning: terminate_running,
+          console,
           env,
         });
+
+        if (console) {
+          const defaultFileName = `simulator_console_${Date.now()}.log`;
+          const outputFile = console_output_path
+            ? ensureAbsolutePath(console_output_path)
+            : path.join("/tmp", defaultFileName);
+          const mergedEnv = { ...process.env, ...simctlEnv };
+          const logFd = fs.openSync(outputFile, "w");
+          const logStream = fs.createWriteStream(outputFile, { fd: logFd });
+          const child = spawn("xcrun", ["simctl", ...args], {
+            env: mergedEnv,
+          });
+
+          if (child.stdout) {
+            child.stdout.pipe(logStream, { end: false });
+          }
+
+          if (child.stderr) {
+            child.stderr.pipe(logStream, { end: false });
+          }
+
+          child.on("close", () => {
+            logStream.end();
+          });
+
+          await new Promise<void>((resolve, reject) => {
+            let settled = false;
+            const timeout = setTimeout(() => {
+              if (settled) return;
+              settled = true;
+              resolve();
+            }, 500);
+
+            const fail = (error: Error) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timeout);
+              child.kill();
+              logStream.end();
+              reject(error);
+            };
+
+            logStream.on("error", (error) => fail(toError(error)));
+            child.on("error", (error) => fail(toError(error)));
+            child.on("exit", (code) => {
+              if (settled) return;
+              if (code && code !== 0) {
+                fail(new Error(`simctl launch exited with code ${code}`));
+                return;
+              }
+              settled = true;
+              clearTimeout(timeout);
+              resolve();
+            });
+          });
+
+          return {
+            isError: false,
+            content: [
+              {
+                type: "text",
+                text: `App ${bundle_id} launched with console logging. Output: ${outputFile}`,
+              },
+            ],
+          };
+        }
 
         // run() will throw if the command fails (non-zero exit code)
         const { stdout } = await run("xcrun", ["simctl", ...args], {
